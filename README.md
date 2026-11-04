@@ -219,6 +219,12 @@ publishes compact aggregates rather than hundreds of thousands of URL rows:
 - `Manifest_Host_Summary`: counts and completion by source hostname
 - `Manifest_Failure_Summary`: failure counts grouped by host and error type
 
+The same run also writes `outputs/manifest_failed_transfers.csv`, with one row
+per actual failed transfer and the columns `URL`, `datanode`, and
+`error message`. Deferred URLs, malformed manifest entries, and ESGF metadata
+lookup failures are deliberately excluded because they are not failed file
+transfers.
+
 Create those Grist tables with the following columns before the first publish:
 
 ```text

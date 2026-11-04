@@ -52,7 +52,7 @@ class ManifestDashboardTest(unittest.TestCase):
     def test_manifest_classification_and_aggregation(self):
         with tempfile.TemporaryDirectory() as tmp:
             state, db = self.make_databases(Path(tmp))
-            statuses, hosts, failures = build_rows(state, db)
+            statuses, hosts, failures, failed_transfers = build_rows(state, db)
             status = {row["status"]: row for row in statuses}
             self.assertEqual(status["Downloaded"]["url_count"], 1)
             self.assertEqual(status["To download"]["url_count"], 3)
@@ -62,6 +62,11 @@ class ManifestDashboardTest(unittest.TestCase):
             self.assertEqual(host["b.example"]["deferred_urls"], 1)
             self.assertEqual(host["b.example"]["to_download_urls"], 2)
             self.assertEqual(sum(row["url_count"] for row in failures), 2)
+            self.assertEqual(failed_transfers, [{
+                "URL": "https://b.example/failed.nc",
+                "datanode": "b.example",
+                "error message": "ConnectTimeout",
+            }])
 
     def test_writes_three_compact_csv_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,6 +81,10 @@ class ManifestDashboardTest(unittest.TestCase):
                 self.assertEqual(len(list(csv.DictReader(handle))), 3)
             self.assertTrue((output / "manifest_host_summary.csv").is_file())
             self.assertTrue((output / "manifest_failure_summary.csv").is_file())
+            with (output / "manifest_failed_transfers.csv").open(newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(list(rows[0]), ["URL", "datanode", "error message"])
+            self.assertEqual(len(rows), 1)
 
 
 if __name__ == "__main__":

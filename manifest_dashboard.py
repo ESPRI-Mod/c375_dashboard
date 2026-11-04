@@ -85,7 +85,10 @@ def classify(row: sqlite3.Row, file: dict | None) -> tuple[str, str]:
     return "To download", "Unresolved" if checkpoint == "pending" else "Queued"
 
 
-def build_rows(state_path: Path, db_path: Path) -> tuple[list[dict], list[dict], list[dict]]:
+def build_rows(
+    state_path: Path,
+    db_path: Path,
+) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     by_url, by_id = _file_index(db_path)
     state = _readonly(state_path)
     columns = {row[1] for row in state.execute("PRAGMA table_info(manifest_url)")}
@@ -98,6 +101,7 @@ def build_rows(state_path: Path, db_path: Path) -> tuple[list[dict], list[dict],
     host_totals: dict[str, Counter] = defaultdict(Counter)
     failures: Counter[tuple[str, str]] = Counter()
     failure_examples: dict[tuple[str, str], str] = {}
+    failed_transfers: list[dict] = []
     bytes_by_status = Counter()
     for row in state.execute(
         "SELECT url, hostname, status, metadata_json, error FROM manifest_url"
@@ -118,6 +122,15 @@ def build_rows(state_path: Path, db_path: Path) -> tuple[list[dict], list[dict],
             key = (hostname, category)
             failures[key] += 1
             failure_examples.setdefault(key, reason[:500])
+            # Invalid manifest syntax is a planning failure, not a transfer.
+            # Metadata lookup failures and deferred URLs are classified as
+            # To download above, so they cannot leak into this export.
+            if _normal_status(row["status"]) != "invalid":
+                failed_transfers.append({
+                    "URL": str(row["url"]),
+                    "datanode": hostname,
+                    "error message": reason,
+                })
     state.close()
 
     generated = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -159,7 +172,8 @@ def build_rows(state_path: Path, db_path: Path) -> tuple[list[dict], list[dict],
             "url_count": count,
             "snapshot_time": generated,
         })
-    return status_rows, host_rows, failure_rows
+    failed_transfers.sort(key=lambda row: (row["datanode"], row["URL"]))
+    return status_rows, host_rows, failure_rows, failed_transfers
 
 
 def write_csv(path: Path, rows: list[dict], fields: list[str]) -> None:
@@ -176,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     args = parser.parse_args(argv)
-    status, hosts, failures = build_rows(args.state, args.db)
+    status, hosts, failures, failed_transfers = build_rows(args.state, args.db)
     write_csv(
         args.output_dir / "manifest_status_summary.csv", status,
         ["status", "url_count", "percentage", "known_tib", "snapshot_time"],
@@ -191,9 +205,17 @@ def main(argv: list[str] | None = None) -> int:
         ["failure_id", "hostname", "failure_reason", "example_error",
          "url_count", "snapshot_time"],
     )
+    write_csv(
+        args.output_dir / "manifest_failed_transfers.csv", failed_transfers,
+        ["URL", "datanode", "error message"],
+    )
     print(
         "Manifest dashboard: "
         + ", ".join(f"{row['status']}={row['url_count']:,}" for row in status)
+    )
+    print(
+        f"Wrote {len(failed_transfers):,} failed transfers to "
+        f"{args.output_dir / 'manifest_failed_transfers.csv'}"
     )
     return 0
 
